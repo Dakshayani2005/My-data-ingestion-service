@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # LocalStack - Local AWS Services Emulation
+  # ============================================================================
+  localstack:
+    image: localstack/localstack:latest
+    container_name: localstack
+    ports:
+      - "4566:4566"      # LocalStack Gateway
+      - "4510-4559:4510-4559"  # External service ports
+    environment:
+      - SERVICES=sqs,rds,s3,iam,ec2,lambda,cloudwatch,logs,dynamodb
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - DEFAULT_REGION=${AWS_REGION:-us-east-1}
+      - AWS_DEFAULT_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-test}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-test}
+      - DEBUG=${DEBUG:-false}
+      - LAMBDA_EXECUTOR=docker
+      - ENFORCE_IAM_POLICIES=false
+      - PERSISTENCE=1
+    volumes:
+      - "${LOCALSTACK_VOLUME_DIR:-./volume}:/var/lib/localstack"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./localstack-init:/docker-entrypoint-initaws.d"
+    healthcheck:
+      test: ["CMD", "awslocal", "kinesis", "list-streams"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ingestion-network
+
+  # ============================================================================
+  # MySQL Database - Local Development
+  # ============================================================================
+  mysql:
+    image: mysql:8.0
+    container_name: mysql-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-RootPassword123!}
+      MYSQL_DATABASE: ${DB_NAME:-ingestion_db}
+      MYSQL_USER: ${DB_USER:-ingest_user}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-SecurePassword123!}
+      MYSQL_INITDB_SKIP_TZINFO: "yes"
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./localstack-init/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u${DB_USER:-ingest_user}", "-p${DB_PASSWORD:-SecurePassword123!}"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - ingestion-network
+    depends_on:
+      - localstack
+
+  # ============================================================================
+  # Development Tools Container (for testing and debugging)
+  # ============================================================================
+  dev-tools:
+    image: amazon/aws-cli:latest
+    container_name: dev-tools
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+    volumes:
+      - ./:/workspace
+    working_dir: /workspace
+    entrypoint: /bin/bash
+    networks:
+      - ingestion-network
+    depends_on:
+      localstack:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    profiles:
+      - dev
+
+volumes:
+  mysql_data:
+    driver: local
+
+networks:
+  ingestion-network:
+    driver: bridge
